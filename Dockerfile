@@ -4,6 +4,14 @@ MAINTAINER Deon Thomas "deon.thomas@invernisoft.com"
 
 # Switch to root to install packages and extensions
 USER root
+# Fixed runtime packages; fail the build if a security version is unavailable.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends apt zlib1g libopenexr-3-1-30 \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge '3.0.4' \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libopenexr-3-1-30)" ge '3.2.12-1~deb13u1' \
+ && rm -rf /var/lib/apt/lists/*
+
 
 # Install system dependencies
 # We install Node.js 20 as requested in the original file
