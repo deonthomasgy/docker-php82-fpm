@@ -1,4 +1,31 @@
-FROM serversideup/php:8.4.27-fpm
+# syntax=docker/dockerfile:1
+FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 AS libxml2-backport
+
+# Debian Trixie has no package fix for CVE-2026-6653. Rebuild the Debian
+# package with the Canonical USN-8456-1 patch for the same 2.9.14 source.
+ADD --checksum=sha256:f0f8de7efd6370a8fe39a5c88e9a2ee9350ee2882ccc8aaf8ae8f30fbde34ff4 \
+    https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/libxml2/2.9.14+dfsg-1.3ubuntu3.8/libxml2_2.9.14+dfsg-1.3ubuntu3.8.debian.tar.xz \
+    /tmp/ubuntu-libxml2.debian.tar.xz
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends build-essential debhelper liblzma-dev pkgconf rename zlib1g-dev \
+ && mkdir /build /out \
+ && cd /build \
+ && apt-get source libxml2=2.12.7+dfsg+really2.9.14-2.1+deb13u3 \
+ && cd libxml2-*/ \
+ && tar -xOf /tmp/ubuntu-libxml2.debian.tar.xz debian/patches/CVE-2026-6653.patch > debian/patches/CVE-2026-6653.patch \
+ && patch --batch --fuzz=0 -p1 < debian/patches/CVE-2026-6653.patch \
+ && printf '%s\n' \
+    'libxml2 (2.12.7+dfsg+really2.9.14-2.1+deb13u3+princeamd1) trixie; urgency=high' \
+    '' '  * Backport the Canonical fix for CVE-2026-6653 (USN-8456-1).' '' \
+    ' -- Deon Thomas <deon.thomas@invernisoft.com>  Thu, 19 Nov 2026 00:00:00 +0000' '' \
+    > /tmp/libxml2-changelog \
+ && cat debian/changelog >> /tmp/libxml2-changelog \
+ && mv /tmp/libxml2-changelog debian/changelog \
+ && dpkg-buildpackage --build=any -Pnopython -us -uc -j4 \
+ && cp ../libxml2_*.deb ../libxml2-dev_*.deb ../libxml2-utils_*.deb /out/
+
+FROM serversideup/php:8.4.28-fpm-trixie@sha256:e2bfc57e78b8e28acfd9bd0a6dbe44eefe9d4db5522308b3e9684f2ff323e377 AS php-fpm
 
 MAINTAINER Deon Thomas "deon.thomas@invernisoft.com"
 
@@ -89,10 +116,26 @@ RUN sed -i 's/^;user = www-data/user = thomas/' /usr/local/etc/php-fpm.d/docker-
     && sed -i 's/^;group = www-data/group = thomas/' /usr/local/etc/php-fpm.d/docker-php-serversideup-pool.conf
 
 # Install Composer
-RUN php -r "readfile('http://getcomposer.org/installer');" | php -- --install-dir=/usr/bin/ --filename=composer
+RUN php -r "readfile('https://getcomposer.org/installer');" | php -- --install-dir=/usr/bin/ --filename=composer
 
-# Mitigate CVE-2026-115560 before request parsing; retain until a fixed PHP release.
+# Preserve the existing session upload progress setting.
 RUN echo "session.upload_progress.enabled = 0" > /usr/local/etc/php/conf.d/zz-session-security.ini
+
+# Keep the r5 package fixes and install the rebuilt libxml2 with package metadata.
+RUN --mount=type=bind,from=libxml2-backport,source=/out,target=/tmp/libxml2-packages \
+    set -eu; \
+    apt-get update; \
+    apt-get upgrade -y --with-new-pkgs; \
+    apt-get install -y --no-install-recommends libpq5; \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpq5)" ge '17.12-0+deb13u1'; \
+    set -- /tmp/libxml2-packages/libxml2_*.deb; \
+    for package in libxml2-dev libxml2-utils; do \
+        if [ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)" = installed ]; then \
+            set -- "$@" /tmp/libxml2-packages/"${package}"_*.deb; \
+        fi; \
+    done; \
+    apt-get install -y --no-install-recommends "$@"; \
+    rm -rf /var/lib/apt/lists/*
 
 # Set default user to root
 USER root

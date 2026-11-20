@@ -13,7 +13,7 @@
 #   IMAGE_REGISTRY   Default: registry.gitlab.com/mintage-payroll/mintage
 #   IMAGE_TAG_PREFIX Default: PHP-FPM-
 #   MINTAGE_TAG      Image tag suffix; default: YYYY.MM.DD-<git-short-sha> (UTC-4, matches mintage CI)
-#   BASE_IMAGE_REPO  Default: repository from the Dockerfile FROM line (e.g. serversideup/php)
+#   BASE_IMAGE_REPO  Default: repository from the Dockerfile php-fpm stage (e.g. serversideup/php)
 #   PHP_MINOR        Default: derived from Dockerfile (e.g. 8.5.7 -> 8.5)
 #   LOCAL_IMAGE_NAME Default: invernisoft.io/mintage (intermediate build tag, matches mintage CI)
 #
@@ -65,34 +65,21 @@ parse_args() {
     done
 }
 
-current_base_version() {
-    local from_line
-    from_line="$(grep -E '^FROM[[:space:]]+' "$DOCKERFILE" | head -1)"
-    [[ -n "$from_line" ]] || die "no FROM line found in $DOCKERFILE"
-    if [[ "$from_line" =~ ${BASE_IMAGE_REPO}:([0-9]+\.[0-9]+\.[0-9]+)-fpm ]]; then
-        echo "${BASH_REMATCH[1]}"
-        return 0
-    fi
-    die "could not parse version from: $from_line"
-}
-
 latest_patch_version() {
     local minor="$1"
-    python3 - "$minor" "$BASE_IMAGE_REPO" <<'PY'
+    python3 - "$minor" "$BASE_IMAGE_REPO" "$BASE_TAG_SUFFIX" <<'PY'
 import json
 import re
 import sys
 import urllib.request
 
-minor = sys.argv[1]
-repo = sys.argv[2]
-pattern = re.compile(rf"^{re.escape(minor)}\.(\d+)-fpm$")
+minor, repo, suffix = sys.argv[1:]
+pattern = re.compile(rf"^{re.escape(minor)}\.(\d+){re.escape(suffix)}$")
 
-major_minor = minor.rsplit(".", 1)[0] if "." in minor else minor
 tags = []
 url = (
     f"https://hub.docker.com/v2/repositories/{repo}/tags"
-    f"?page_size=100&name={major_minor}."
+    f"?page_size=100&name={minor}."
 )
 pages = 0
 max_pages = 5
@@ -107,10 +94,9 @@ while url and pages < max_pages:
     url = data.get("next")
 
 if not tags:
-    sys.exit(f"no {minor}.*-fpm tags found for {repo}")
+    sys.exit(f"no {minor}.*{suffix} tags found for {repo}")
 
-best = max(tags)[1]
-print(best.replace("-fpm", ""))
+print(max(tags)[1].removesuffix(suffix))
 PY
 }
 
@@ -126,13 +112,17 @@ PY
 
 update_dockerfile() {
     local new_version="$1"
-    local new_from="FROM ${BASE_IMAGE_REPO}:${new_version}-fpm"
+    local ref="${BASE_IMAGE_REPO}:${new_version}${BASE_TAG_SUFFIX}"
+    local digest
+    digest="$(docker buildx imagetools inspect "$ref" | awk '$1 == "Digest:" && !found {print $2; found=1}')"
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || die "could not resolve a digest for $ref"
+    local new_from="FROM ${ref}@${digest} AS php-fpm"
     if [[ "$DRY_RUN" -eq 1 ]]; then
         log "[dry-run] would update Dockerfile: $new_from"
         return 0
     fi
-    sed -i "1s|^FROM[[:space:]].*|${new_from}|" "$DOCKERFILE"
-    log "updated Dockerfile base image to ${new_version}-fpm"
+    sed -i -E "s|^FROM[[:space:]]+[^[:space:]]+[[:space:]]+AS[[:space:]]+php-fpm$|${new_from}|" "$DOCKERFILE"
+    log "updated Dockerfile base image to $ref"
 }
 
 generate_mintage_tag() {
@@ -173,35 +163,35 @@ main() {
     parse_args "$@"
 
     [[ -f "$DOCKERFILE" ]] || die "Dockerfile not found at $DOCKERFILE"
-    if [[ -z "$BASE_IMAGE_REPO" ]]; then
-        BASE_IMAGE_REPO="$(sed -nE 's|^FROM[[:space:]]+([^:[:space:]]+):.*|\1|p' "$DOCKERFILE" | head -1)"
-        [[ -n "$BASE_IMAGE_REPO" ]] || die "could not parse base image repository from $DOCKERFILE"
-    fi
+    local base_ref current target
+    base_ref="$(awk '$1 == "FROM" && $3 == "AS" && $4 == "php-fpm" {print $2}' "$DOCKERFILE")"
+    [[ "$base_ref" =~ ^([^:]+):([0-9]+\.[0-9]+\.[0-9]+)(-fpm[^@]*)(@sha256:[0-9a-f]{64})?$ ]] \
+        || die "could not parse the php-fpm base image from $DOCKERFILE"
+    BASE_IMAGE_REPO="${BASE_IMAGE_REPO:-${BASH_REMATCH[1]}}"
+    current="${BASH_REMATCH[2]}"
+    BASE_TAG_SUFFIX="${BASH_REMATCH[3]}"
     command -v docker >/dev/null || die "docker is required"
     command -v python3 >/dev/null || die "python3 is required (used to query Docker Hub tags)"
 
-    local current target new_version
-    current="$(current_base_version)"
     if [[ -z "$PHP_MINOR" ]]; then
         PHP_MINOR="$(echo "$current" | cut -d. -f1-2)"
     fi
     target="$(resolve_target_version "$current")"
-    new_version="${target}"
 
-    log "current base image: ${BASE_IMAGE_REPO}:${current}-fpm"
+    log "current base image: $base_ref"
 
     if [[ "$NO_UPGRADE" -eq 0 && -z "$REQUESTED_VERSION" ]]; then
-        log "latest ${PHP_MINOR}.*-fpm on Docker Hub: ${target}-fpm"
+        log "latest ${PHP_MINOR}.*${BASE_TAG_SUFFIX} on Docker Hub: ${target}${BASE_TAG_SUFFIX}"
     elif [[ -n "$REQUESTED_VERSION" ]]; then
-        log "requested base image version: ${target}-fpm"
+        log "requested base image version: ${target}${BASE_TAG_SUFFIX}"
     else
         log "skipping upgrade; using current base image"
     fi
 
-    if [[ "$current" != "$new_version" ]]; then
-        update_dockerfile "$new_version"
+    if [[ "$current" != "$target" || "${base_ref%%:*}" != "$BASE_IMAGE_REPO" ]]; then
+        update_dockerfile "$target"
     else
-        log "Dockerfile already at ${new_version}-fpm"
+        log "Dockerfile already at ${target}${BASE_TAG_SUFFIX}"
     fi
 
     local mintage_tag local_tag registry_tag
