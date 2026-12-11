@@ -2,9 +2,9 @@
 
 Shared PHP 8.4 FPM image based on `serversideup/php`. The repository name is historical.
 
-The latest published release is `princeamd/php84-fpm:8.4.28-r0` for Linux amd64.
-The source is at `8.4.28-r1`, which is built and tested but not pushed to Docker Hub
-yet. Update this paragraph when it is.
+Current release is `princeamd/php84-fpm:8.4.28-r1` for Linux amd64, pushed to
+Docker Hub on 2026-12-11 with digest
+`sha256:42e4a91e5aa79df089c26efe6b3537065fe2af473d697b56103339b728104cd3`.
 
 PHP 8.4.28 fixes CVE-2026-115560. The image keeps the existing session upload
 progress setting in `/usr/local/etc/php/conf.d/zz-session-security.ini`.
