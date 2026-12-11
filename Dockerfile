@@ -25,6 +25,13 @@ RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.s
  && dpkg-buildpackage --build=any -Pnopython -us -uc -j4 \
  && cp ../libxml2_*.deb ../libxml2-dev_*.deb ../libxml2-utils_*.deb /out/
 
+# npm 10 bundles cross-spawn 7.0.6 (CVE-2026-137197, CVE-2026-137199); see
+# scripts/patch-npm-cross-spawn.sh.
+FROM scratch AS cross-spawn
+ADD --checksum=sha256:0410553aef3843250cad63603c4d808217ac1ed9f16381879b8617696f64c101 \
+    https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz \
+    /cross-spawn.tgz
+
 FROM serversideup/php:8.4.28-fpm-trixie@sha256:e2bfc57e78b8e28acfd9bd0a6dbe44eefe9d4db5522308b3e9684f2ff323e377 AS php-fpm
 
 MAINTAINER Deon Thomas "deon.thomas@invernisoft.com"
@@ -128,6 +135,9 @@ RUN --mount=type=bind,from=libxml2-backport,source=/out,target=/tmp/libxml2-pack
     apt-get upgrade -y --with-new-pkgs; \
     apt-get install -y --no-install-recommends libpq5; \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpq5)" ge '17.12-0+deb13u1'; \
+    for package in mariadb-client mariadb-client-core mariadb-common libmariadb3; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1:11.8.9+ds-0+deb13u1'; \
+    done; \
     set -- /tmp/libxml2-packages/libxml2_*.deb; \
     for package in libxml2-dev libxml2-utils; do \
         if [ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)" = installed ]; then \
@@ -136,6 +146,12 @@ RUN --mount=type=bind,from=libxml2-backport,source=/out,target=/tmp/libxml2-pack
     done; \
     apt-get install -y --no-install-recommends "$@"; \
     rm -rf /var/lib/apt/lists/*
+
+# Keep this after the last step that installs or upgrades nodejs.
+RUN --mount=type=bind,from=cross-spawn,source=/cross-spawn.tgz,target=/tmp/cross-spawn.tgz \
+    --mount=type=bind,source=scripts/patch-npm-cross-spawn.sh,target=/tmp/patch-npm-cross-spawn.sh \
+    sh /tmp/patch-npm-cross-spawn.sh /tmp/cross-spawn.tgz 7.1.1 \
+ && rm -rf /root/.npm
 
 # Set default user to root
 USER root

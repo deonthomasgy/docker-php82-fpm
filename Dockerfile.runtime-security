@@ -1,11 +1,28 @@
-FROM princeamd/php84-fpm@sha256:7c8e805b922a9ff34a3865719b25b7b4b06094f7fd8e6a0e042722568b643ff6
+# syntax=docker/dockerfile:1
+# Incremental security update of the published image: 8.4.28-r0 -> 8.4.28-r1.
+# The main Dockerfile carries the same requirements for a full rebuild.
+FROM scratch AS cross-spawn
+ADD --checksum=sha256:0410553aef3843250cad63603c4d808217ac1ed9f16381879b8617696f64c101 \
+    https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz \
+    /cross-spawn.tgz
+
+FROM princeamd/php84-fpm:8.4.28-r0@sha256:7c5ae065821f7833d727a02a1983d49d5f7711623e09faa419fec6dd6449a575
 USER root
 # Fixed runtime packages; fail the build if a security version is unavailable.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends apt zlib1g libopenexr-3-1-30 linux-libc-dev \
- && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge '3.0.4' \
- && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
- && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libopenexr-3-1-30)" ge '3.2.12-1~deb13u1' \
- && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' linux-libc-dev)" ge '6.12.115-1' \
+ && apt-get upgrade -y --no-install-recommends --no-remove \
+ && for package in mariadb-client mariadb-client-core mariadb-common libmariadb3; do \
+      dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1:11.8.9+ds-0+deb13u1' || exit 1; \
+    done \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libxml2)" ge '2.12.7+dfsg+really2.9.14-2.1+deb13u3+princeamd1' \
+ && apt-get clean \
  && rm -rf /var/lib/apt/lists/*
+
+# npm 10 bundles cross-spawn 7.0.6; keep this after the last nodejs upgrade.
+RUN --mount=type=bind,from=cross-spawn,source=/cross-spawn.tgz,target=/tmp/cross-spawn.tgz \
+    --mount=type=bind,source=scripts/patch-npm-cross-spawn.sh,target=/tmp/patch-npm-cross-spawn.sh \
+    sh /tmp/patch-npm-cross-spawn.sh /tmp/cross-spawn.tgz 7.1.1 \
+ && rm -rf /root/.npm
+
+RUN php -v && php-fpm -t && mysql --version && node --version && npm --version
 USER root
